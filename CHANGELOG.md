@@ -81,6 +81,15 @@ introduced them, in Keep a Changelog style, newest first.
   backup warned "guest agent not running" and images were crash-consistent. Fixed live on
   VMs 101/102/103 on 2026-10-13; this keeps rebuilt VMs from regressing. Refs #126.
 
+- **Docs updated for the dune-prod1/dune-prod2 revert and the planned map
+  layout** (`Project-Arrakis/meta`#73): `README.md`, `docs/00-START-HERE.md`
+  (new verified current-state table), `prompts/r740xd/01-proxmox-and-vms.md`
+  and `prompts/r740xd/02-game-servers.md` no longer say dune-prod is split;
+  they record the single dune-prod (60 vCPU/192GB), dune-dev (8 vCPU/26GB),
+  and the live 3-Sietch + 3-on-demand-Deep-Desert layout (final for now,
+  expanding as the server grows). Other files still describe the original plan and carry their
+  existing correction notes.
+
 - **Full document-set accuracy review** (`Project-Arrakis/meta`#73):
   found and corrected significant drift across 10 files — every
   `yacketrj/*` repo link and `~/projects/dune/`, `~/projects/acp/`,
