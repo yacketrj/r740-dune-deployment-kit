@@ -148,3 +148,100 @@ posts() { [ -f "$T/curl.args" ] && grep -c -e "-fsS" "$T/curl.args" || echo 0; }
   CONT_NAME=dune-server-survival-1-38 CONT_STARTED=2026-10-06T17:30:17.2Z probe READY; bash "$SCRIPT"
   grep -q 'dune-server-survival-1-38 started again' "$T/curl.args"
 }
+
+# --- escalation: Discord DM + email for severe outages (issue #164) ---
+esc_setup() {
+  stub mail 'cat >>"$BATS_TEST_TMPDIR/mail.body"; echo "$*" >>"$BATS_TEST_TMPDIR/mail.args"'
+  stub fake-dm 'cat >>"$BATS_TEST_TMPDIR/dm.body"; echo x >>"$BATS_TEST_TMPDIR/dm.calls"'
+  cat >>"$BK_CONFIG_DIR/backup.env" <<CFG
+BK_WATCH_DM_CMD=fake-dm
+BK_WATCH_EMAIL_TO=ops@example.test
+CFG
+}
+dms() { [ -f "$T/dm.calls" ] && wc -l <"$T/dm.calls" | tr -d ' ' || echo 0; }
+mails() { [ -f "$T/mail.args" ] && wc -l <"$T/mail.args" | tr -d ' ' || echo 0; }
+runs() { local i; for i in $(seq 1 "$1"); do bash "$SCRIPT" || return 1; done; }
+
+@test "escalation is off unless a DM command or an email address is configured" {
+  stub mail 'echo called >>"$BATS_TEST_TMPDIR/mail.args"'
+  probe ISSUE
+  runs 12
+  [ "$(mails)" = "0" ]
+}
+
+@test "not READY escalates by DM and email only after BK_WATCH_ESCALATE_MIN (default 30 = 6 checks), once" {
+  esc_setup
+  probe ISSUE
+  runs 5
+  [ "$(dms)" = "0" ]; [ "$(mails)" = "0" ]
+  runs 1
+  [ "$(dms)" = "1" ]; [ "$(mails)" = "1" ]
+  grep -q 'SEVERE: dune-prod has not been READY for 6 checks' "$T/dm.body"
+  grep -q 'ops@example.test' "$T/mail.args"
+  grep -q -e '-s dune-prod: NOT READY' "$T/mail.args"
+  runs 2
+  [ "$(dms)" = "1" ]; [ "$(mails)" = "1" ]
+}
+
+@test "a still-down game is escalated again after BK_WATCH_ESCALATE_REPEAT_MIN, and a recovery is sent on both channels" {
+  esc_setup
+  probe ISSUE
+  runs 6
+  sed -i 's/^esc_notready_at=.*/esc_notready_at=1/' "$BK_STATE_DIR/dune-watch.state"
+  runs 1
+  [ "$(dms)" = "2" ]; [ "$(mails)" = "2" ]
+  probe READY
+  runs 1
+  [ "$(dms)" = "3" ]; [ "$(mails)" = "3" ]
+  grep -q 'RECOVERED: dune-prod is READY again' "$T/dm.body"
+  runs 2
+  [ "$(dms)" = "3" ]
+}
+
+@test "a short outage that recovers before the escalation threshold sends no DM and no email" {
+  esc_setup
+  probe ISSUE
+  runs 4
+  probe READY
+  runs 2
+  [ "$(dms)" = "0" ]; [ "$(mails)" = "0" ]
+}
+
+@test "unreachable prod escalates at the unreachable threshold, and a recovery follows" {
+  esc_setup
+  : >"$T/ssh.fail"
+  runs 2
+  [ "$(dms)" = "0" ]
+  runs 1
+  [ "$(dms)" = "1" ]; [ "$(mails)" = "1" ]
+  grep -q 'UNREACHABLE' "$T/dm.body"
+  rm "$T/ssh.fail"; probe READY
+  runs 1
+  [ "$(dms)" = "2" ]
+  grep -q 'can read dune-prod again' "$T/dm.body"
+}
+
+@test "a failing DM command does not stop the email or the watch" {
+  esc_setup
+  stub fake-dm 'cat >/dev/null; exit 1'
+  probe ISSUE
+  run runs 6
+  [ "$status" -eq 0 ]
+  [ "$(mails)" = "1" ]
+}
+
+@test "--dry-run prints the escalation and sends nothing" {
+  esc_setup
+  probe ISSUE
+  runs 5
+  run bash "$SCRIPT" --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"WOULD ESCALATE (NOT READY): SEVERE"* ]]
+  [ "$(dms)" = "0" ]; [ "$(mails)" = "0" ]
+}
+
+@test "invalid escalation settings are refused" {
+  echo 'BK_WATCH_ESCALATE_MIN=soon' >>"$BK_CONFIG_DIR/backup.env"
+  run bash "$SCRIPT" --dry-run
+  [ "$status" -eq 2 ]
+}
