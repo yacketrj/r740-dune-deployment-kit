@@ -17,6 +17,11 @@
 #              repeated every BK_WATCH_REMIND_MIN minutes (default 60) while it lasts
 #   RECOVERED  READY again after a NOT READY alert
 #   UNREACHABLE  prod could not be reached over ssh for BK_WATCH_DOWN_CHECKS checks in a row
+# Escalation (opt-in, severe outages only; the Discord posts above are unchanged): a NOT READY lasting
+# BK_WATCH_ESCALATE_MIN minutes (default 30) or an UNREACHABLE is also sent as a Discord DM
+# (BK_WATCH_DM_CMD: a command that takes the message on stdin, see tools/dm-operator/) and as an email
+# (BK_WATCH_EMAIL_TO, sent with the host's `mail`). It repeats every BK_WATCH_ESCALATE_REPEAT_MIN minutes
+# (default 15) until prod is READY / readable again, then sends one RECOVERED message the same way.
 # Configuration (backup.env): BK_DISCORD_WEBHOOK_FILE (the webhook, by path), BK_WATCH_MENTION='<@id>' (falls
 # back to BK_ALERT_MENTION), BK_WATCH_SSH (default dune@192.168.20.10), BK_WATCH_SSH_OPTS.
 # =============================================================================
@@ -50,6 +55,32 @@ remind_s=$((${BK_WATCH_REMIND_MIN:-60} * 60))
 
 post() {
   if [ "$dry" -eq 1 ]; then printf 'WOULD POST: %s %s\n' "$mention" "$1"; else bk_notify "$mention $1"; fi
+}
+
+# Escalation for severe outages: a Discord DM and an email, both optional, neither able to fail the watch.
+esc_min="${BK_WATCH_ESCALATE_MIN:-30}"
+esc_repeat_s=$((${BK_WATCH_ESCALATE_REPEAT_MIN:-15} * 60))
+esc_dm="${BK_WATCH_DM_CMD:-}"
+esc_mail="${BK_WATCH_EMAIL_TO:-}"
+[[ "$esc_min" =~ ^[0-9]+$ ]] || { echo "BK_WATCH_ESCALATE_MIN must be a number" >&2; exit 2; }
+[[ "$esc_repeat_s" =~ ^[0-9]+$ ]] || { echo "BK_WATCH_ESCALATE_REPEAT_MIN must be a number" >&2; exit 2; }
+esc_need=$(((esc_min + 4) / 5))
+esc_on=0
+{ [ "$esc_min" -gt 0 ] && { [ -n "$esc_dm" ] || [ -n "$esc_mail" ]; }; } && esc_on=1
+
+# escalate_send SUBJECT MESSAGE
+escalate_send() {
+  local msg
+  msg="$(printf '%s' "$2" | bk_redact)"
+  [ "${#msg}" -le 1900 ] || msg="${msg:0:1890} [truncated]"
+  if [ "$dry" -eq 1 ]; then printf 'WOULD ESCALATE (%s): %s\n' "$1" "$msg"; return 0; fi
+  if [ -n "$esc_dm" ]; then
+    printf '%s\n' "$msg" | timeout 30 bash -c "$esc_dm" >/dev/null 2>&1 || bk_log "escalation: Discord DM failed (ignored)"
+  fi
+  if [ -n "$esc_mail" ]; then
+    printf '%s\n' "$msg" | timeout 30 mail -s "dune-prod: $1" "$esc_mail" >/dev/null 2>&1 || bk_log "escalation: email failed (ignored)"
+  fi
+  return 0
 }
 
 if [ "$mode" = "install" ]; then
@@ -103,6 +134,20 @@ if [ -r "$state" ]; then
   done <"$state"
 fi
 now="$(date +%s)"
+
+# escalate_due KEY: true when KEY was never escalated or the repeat interval has passed; records the time.
+escalate_due() {
+  local k="esc_$1_at"
+  [ "$esc_on" -eq 1 ] || return 1
+  if [ "${st[$k]:-0}" -eq 0 ] || [ $((now - st[$k])) -ge "$esc_repeat_s" ]; then st[$k]="$now"; return 0; fi
+  return 1
+}
+# escalate_clear KEY SUBJECT MESSAGE: send the recovery message if KEY was escalated, and reset it.
+escalate_clear() {
+  local k="esc_$1_at"
+  if [ "${st[$k]:-0}" -gt 0 ]; then escalate_send "$2" "$3"; fi
+  st[$k]=0
+}
 
 # One read-only ssh: game status and every partition's crash journal.
 remote='cd ~/dune-awakening-selfhost-docker 2>/dev/null || exit 3
@@ -162,16 +207,24 @@ if ! printf '%s\n' "$out" | grep -q '^STATUS '; then
     msgs+=("UNREACHABLE: could not read dune-prod over ssh for ${st[ssh_fail]} checks in a row. The watch cannot see crashes or downtime until this is fixed.")
     st[ssh_alerted]=1
   fi
+  if [ "${st[ssh_fail]}" -ge "$down_need" ] && escalate_due unreachable; then
+    escalate_send "UNREACHABLE" "UNREACHABLE: the watch could not read dune-prod over ssh for ${st[ssh_fail]} checks in a row (about $((st[ssh_fail] * 5)) minutes). It cannot see crashes or downtime until this is fixed."
+  fi
 else
   if [ "${st[ssh_alerted]:-0}" = "1" ]; then msgs+=("dune-prod is readable again; the watch is working."); fi
+  escalate_clear unreachable "readable again" "RECOVERED: the watch can read dune-prod again."
   st[ssh_fail]=0; st[ssh_alerted]=0
 
   status="$(printf '%s\n' "$out" | awk '/^STATUS / { print $2; exit }')"
   if [ "$status" = "READY" ]; then
     if [ "${st[down_alerted]:-0}" = "1" ]; then msgs+=("RECOVERED: dune-prod is READY again.") ; fi
+    escalate_clear notready "RECOVERED" "RECOVERED: dune-prod is READY again."
     st[down_checks]=0; st[down_alerted]=0
   else
     st[down_checks]=$(( ${st[down_checks]:-0} + 1 ))
+    if [ "${st[down_checks]}" -ge "$esc_need" ] && escalate_due notready; then
+      escalate_send "NOT READY" "SEVERE: dune-prod has not been READY for ${st[down_checks]} checks in a row (about $((st[down_checks] * 5)) minutes; status $status). Players cannot connect. Check dune status on dune-prod."
+    fi
     if [ "${st[down_checks]}" -ge "$down_need" ]; then
       since_alert=$((now - ${st[down_alert_at]:-0}))
       if [ "${st[down_alerted]:-0}" != "1" ]; then
