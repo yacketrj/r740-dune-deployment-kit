@@ -8,6 +8,7 @@
 #                                      the 04:30 dump; window 05:00-07:30, hard stop enforced by the job)
 #   check    hourly                   (the alarm)
 #   pipeline monthly, 2nd Saturday 03:00 (automated pipeline drill, no real key)
+#   drilldb  monthly, 10th 03:30 (only when BK_DRILL_IDENTITY_FILE is set: the unattended DB restore drill)
 #
 # Enabling only schedules the timers; it never runs a job. Do it LAST, after
 # `backup-doctor.sh` is green and the rollout gates have passed.
@@ -36,6 +37,13 @@ jobs=(
   "check|$here/backup-check.sh|hourly|backup alarm|10min|0"
   "pipeline|$here/backup-drill.sh pipeline|Sat *-*-08..14 03:00:00|automated pipeline restore drill|1h|1"
 )
+
+# Optional monthly unattended DB restore drill, only when the operator names the drill identity (the
+# private key file already on this host). Runs on the 10th, 25 days after the last pass, inside the
+# 35-day limit. Unset BK_DRILL_IDENTITY_FILE and nothing changes.
+if [ -n "${BK_DRILL_IDENTITY_FILE:-}" ]; then
+  jobs+=("drilldb|$here/backup-drill.sh db --identity $BK_DRILL_IDENTITY_FILE|*-*-10 03:30:00|monthly database restore drill|2h|1")
+fi
 
 if [ "$dbtier" -eq 0 ]; then
   kept=()

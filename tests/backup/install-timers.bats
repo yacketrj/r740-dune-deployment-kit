@@ -101,3 +101,13 @@ setup() {
   run bash "$INSTALL" --bogus
   [ "$status" -eq 2 ]
 }
+
+@test "monthly DB drill unit is written only when BK_DRILL_IDENTITY_FILE is set" {
+  BK_DRILL_IDENTITY_FILE= run bash "$INSTALL" --no-enable
+  [ "$status" -eq 0 ]
+  [ ! -f "$UNIT_DIR/r740-backup-drilldb.service" ]
+  BK_DRILL_IDENTITY_FILE=/root/.config/drill-key.txt run bash "$INSTALL" --no-enable
+  [ "$status" -eq 0 ]
+  grep -q "^ExecStart=$REPO_ROOT/scripts/backup-drill.sh db --identity /root/.config/drill-key.txt$" "$UNIT_DIR/r740-backup-drilldb.service"
+  grep -q '^OnCalendar=\*-\*-10 03:30:00$' "$UNIT_DIR/r740-backup-drilldb.timer"
+}
