@@ -34,6 +34,13 @@ usage() {
   exit 2
 }
 
+# One short Discord line per PASS (a monthly heartbeat); a FAIL already alerts through bk_alert.
+# BK_DRILL_NOTIFY_PASS=0 turns the PASS line off. Never fails the drill.
+bk_drill_pass_notify() {
+  [ "${BK_DRILL_NOTIFY_PASS:-1}" = "1" ] || return 0
+  bk_notify "[r740-backup] $1 ($(date -u +%Y-%m-%d))" || true
+}
+
 sub="${1:-}"
 [ -n "$sub" ] || usage
 shift
@@ -313,6 +320,7 @@ drill_pipeline() {
   bk_evidence drill-pipeline PASS "object=$n size=$size"
   bk_audit_log drill_ok "kind=pipeline" "object=$n"
   bk_dead_man_ping || true
+  bk_drill_pass_notify "pipeline drill PASS: $n (share round trip; truncation, tampering and a wrong key rejected)"
   bk_log "pipeline drill PASSED ($n): share (and OneDrive when configured) round trip; truncation, tampering and a wrong key are rejected"
 }
 
@@ -379,6 +387,7 @@ drill_db() {
   bk_evidence drill-db PASS "archive=$archive dump=$authoritative tables=$tables checks=$BK_DRILL_ROW_CHECKS"
   bk_audit_log drill_ok "kind=db" "archive=$archive" "tables=$tables"
   bk_dead_man_ping || true
+  bk_drill_pass_notify "database restore drill PASS: $archive restored into a throwaway container, $tables tables, row checks OK"
   bk_log "database drill PASSED: $archive -> $authoritative restored into a throwaway container; $tables tables; row checks OK"
 }
 
@@ -725,6 +734,7 @@ drill_vm() {
   bk_evidence drill-vm PASS "guest=$guest image=$image scratch=$scratch check=$check_var mode=$([ "$boot_only" -eq 1 ] && echo boot-only || echo in-guest) guard=$guard_on bwlimit_kib=$bwlimit node=$node affinity=$aff cpuunits=$units timeout_min=$rtmo"
   bk_audit_log drill_ok "kind=vm" "guest=$guest" "image=$image"
   bk_dead_man_ping || true
+  bk_drill_pass_notify "VM restore drill PASS: guest $guest, $image booted isolated and destroyed"
   bk_log "VM drill PASSED: $image restored to scratch $scratch, booted isolated ($([ "$boot_only" -eq 1 ] && echo "boot-only: sent packets, no in-guest command" || echo "in-guest check passed")); destroying the scratch guest"
 }
 
